@@ -1,0 +1,60 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isSignedIn() && request.auth.token.email == 'hossinnabil607@gmail.com';
+    }
+
+    function isAdminUser() {
+      return isBootstrappedSuperAdmin() || (
+        isSignedIn()
+        && firestore.exists(/databases/ai-studio-e90a52e9-3eed-47f3-b543-eaaef8bc8345/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidImageUpload(maxSizeMb) {
+      return request.resource != null
+        && request.resource.size <= maxSizeMb * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|jpg|png|webp|svg\\+xml)');
+    }
+
+    // Public read for published media assets; admin-only upload/delete
+    match /brand/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser() && (request.resource == null || isValidImageUpload(4));
+    }
+
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser() && (request.resource == null || isValidImageUpload(10));
+    }
+
+    match /leadership/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser() && (request.resource == null || isValidImageUpload(10));
+    }
+
+    match /projects/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser() && (request.resource == null || isValidImageUpload(10));
+    }
+
+    match /blogs/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser() && (request.resource == null || isValidImageUpload(10));
+    }
+
+    match /banners/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdminUser() && (request.resource == null || isValidImageUpload(10));
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

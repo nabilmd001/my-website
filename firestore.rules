@@ -1,0 +1,711 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connectivity check
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HARDENED PRIMITIVES
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'hossinnabil607@gmail.com';
+    }
+
+    function adminExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminData() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function isActiveAdminRecord() {
+      return adminExists() && adminData().active == true;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() && isActiveAdminRecord() && adminData().role == 'super_admin'
+      );
+    }
+
+    function hasAdminRole(allowedRoles) {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() && isActiveAdminRecord() && adminData().role in allowedRoles
+      );
+    }
+
+    function isAnyStaff() {
+      return hasAdminRole(['super_admin', 'admin', 'product_manager', 'order_manager', 'content_manager']);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidStringArray(arr, maxItems, maxItemLen) {
+      return arr is list
+        && arr.size() <= maxItems
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= maxItemLen));
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS
+    // =========================================================================
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'companyName', 'defaultDistrict', 'defaultAddress', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.displayName, 1, 120)
+        && isValidString(data.email, 3, 160)
+        && isValidOptionalString(data, 'phone', 30)
+        && isValidOptionalString(data, 'companyName', 120)
+        && isValidOptionalString(data, 'defaultDistrict', 60)
+        && isValidOptionalString(data, 'defaultAddress', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserAddress(data, userId) {
+      return data.keys().hasAll(['userId', 'label', 'recipientName', 'phone', 'district', 'streetAddress', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'label', 'recipientName', 'phone', 'district', 'streetAddress', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.userId == userId
+        && isValidOptionalString(data, 'id', 128)
+        && isValidString(data.label, 1, 60)
+        && isValidString(data.recipientName, 1, 120)
+        && isValidString(data.phone, 6, 30)
+        && isValidString(data.district, 2, 60)
+        && isValidString(data.streetAddress, 4, 300)
+        && (!( 'isDefault' in data ) || data.isDefault is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.email, 3, 160)
+        && isValidString(data.name, 1, 120)
+        && data.role in ['super_admin', 'admin', 'product_manager', 'order_manager', 'content_manager']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'slug', 'active', 'displayOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'slug', 'description', 'displayOrder', 'active', 'createdAt', 'updatedAt'])
+        && isValidOptionalString(data, 'id', 128)
+        && isValidString(data.name, 1, 100)
+        && isValidString(data.slug, 1, 100)
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && isValidOptionalString(data, 'description', 500)
+        && data.displayOrder is number
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'slug', 'sku', 'categoryId', 'price', 'stock', 'status', 'featured', 'images', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'slug', 'sku', 'categoryId', 'categoryName', 'brand', 'shortDescription', 'description', 'price', 'discountPrice', 'stock', 'status', 'featured', 'warranty', 'images', 'specs', 'createdAt', 'updatedAt'])
+        && isValidOptionalString(data, 'id', 128)
+        && isValidString(data.name, 2, 160)
+        && isValidString(data.slug, 2, 160)
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && isValidString(data.sku, 2, 64)
+        && isValidId(data.categoryId)
+        && isValidOptionalString(data, 'categoryName', 100)
+        && isValidOptionalString(data, 'brand', 80)
+        && isValidOptionalString(data, 'shortDescription', 400)
+        && isValidOptionalString(data, 'description', 4000)
+        && data.price is number && data.price >= 0
+        && (!( 'discountPrice' in data ) || data.discountPrice == null || (data.discountPrice is number && data.discountPrice >= 0 && data.discountPrice <= data.price))
+        && data.stock is int && data.stock >= 0
+        && data.status in ['active', 'draft', 'archived']
+        && data.featured is bool
+        && isValidOptionalString(data, 'warranty', 120)
+        && isValidStringArray(data.images, 8, 350000)
+        && (!( 'specs' in data ) || (data.specs is list && data.specs.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['orderNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'district', 'deliveryAddress', 'items', 'subtotal', 'deliveryCharge', 'totalAmount', 'paymentMethod', 'paymentStatus', 'orderStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'customerEmail', 'customerPhone', 'district', 'deliveryAddress', 'notes', 'items', 'subtotal', 'deliveryCharge', 'totalAmount', 'paymentMethod', 'paymentStatus', 'paymentReference', 'orderStatus', 'createdAt', 'updatedAt'])
+        && isValidString(data.orderNumber, 4, 40)
+        && data.orderNumber.matches('^[a-zA-Z0-9\\-]+$')
+        && isValidId(data.customerId)
+        && isValidString(data.customerName, 2, 120)
+        && isValidString(data.customerEmail, 3, 160)
+        && isValidString(data.customerPhone, 6, 30)
+        && isValidString(data.district, 2, 60)
+        && isValidString(data.deliveryAddress, 5, 350)
+        && isValidOptionalString(data, 'notes', 500)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.subtotal is number && data.subtotal >= 0
+        && data.deliveryCharge is number && data.deliveryCharge >= 0
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.paymentMethod in ['cod', 'bkash', 'nagad']
+        && data.paymentStatus in ['pending_cod', 'pending_verification', 'verified', 'rejected']
+        && isValidOptionalString(data, 'paymentReference', 100)
+        && data.orderStatus in ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderTracking(data, orderNum) {
+      return data.keys().hasAll(['orderNumber', 'customerId', 'phoneLast4', 'district', 'paymentMethod', 'paymentStatus', 'orderStatus', 'totalAmount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNumber', 'customerId', 'phoneLast4', 'district', 'paymentMethod', 'paymentStatus', 'orderStatus', 'totalAmount', 'createdAt', 'updatedAt'])
+        && data.orderNumber == orderNum
+        && isValidId(data.customerId)
+        && isValidString(data.phoneLast4, 4, 4)
+        && isValidString(data.district, 2, 60)
+        && data.paymentMethod in ['cod', 'bkash', 'nagad']
+        && data.paymentStatus in ['pending_cod', 'pending_verification', 'verified', 'rejected']
+        && data.orderStatus in ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled']
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['orderId', 'orderNumber', 'customerId', 'method', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderId', 'orderNumber', 'customerId', 'method', 'amount', 'transactionId', 'senderNumber', 'status', 'verifiedBy', 'verificationNote', 'createdAt', 'updatedAt'])
+        && isValidId(data.orderId)
+        && isValidString(data.orderNumber, 4, 40)
+        && isValidId(data.customerId)
+        && data.method in ['cod', 'bkash', 'nagad']
+        && data.amount is number && data.amount >= 0
+        && isValidOptionalString(data, 'transactionId', 100)
+        && isValidOptionalString(data, 'senderNumber', 30)
+        && data.status in ['pending_cod', 'pending_verification', 'verified', 'rejected']
+        && isValidOptionalString(data, 'verifiedBy', 128)
+        && isValidOptionalString(data, 'verificationNote', 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventoryMovement(data) {
+      return data.keys().hasAll(['productId', 'sku', 'delta', 'previousStock', 'newStock', 'reason', 'actorId', 'createdAt'])
+        && data.keys().hasOnly(['productId', 'productName', 'sku', 'delta', 'previousStock', 'newStock', 'reason', 'referenceId', 'actorId', 'createdAt'])
+        && isValidId(data.productId)
+        && isValidOptionalString(data, 'productName', 160)
+        && isValidString(data.sku, 2, 64)
+        && data.delta is int
+        && data.previousStock is int && data.previousStock >= 0
+        && data.newStock is int && data.newStock >= 0
+        && data.reason in ['order_deduction', 'admin_adjustment', 'restock', 'order_cancellation']
+        && isValidOptionalString(data, 'referenceId', 128)
+        && isValidId(data.actorId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidServiceItem(data) {
+      return data.keys().hasAll(['title', 'slug', 'summary', 'category', 'displayOrder', 'published', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'slug', 'summary', 'description', 'deliverables', 'category', 'displayOrder', 'published', 'updatedAt'])
+        && isValidString(data.title, 2, 160)
+        && isValidString(data.slug, 2, 160)
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && isValidString(data.summary, 2, 500)
+        && isValidOptionalString(data, 'description', 3000)
+        && (!( 'deliverables' in data ) || isValidStringArray(data.deliverables, 12, 200))
+        && data.category in ['solution', 'service']
+        && data.displayOrder is number
+        && data.published is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProjectItem(data) {
+      return data.keys().hasAll(['title', 'clientName', 'sector', 'summary', 'outcomeMetric', 'published', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'clientName', 'sector', 'location', 'summary', 'outcomeMetric', 'imageUrl', 'featured', 'published', 'completedYear', 'updatedAt'])
+        && isValidString(data.title, 2, 160)
+        && isValidString(data.clientName, 2, 140)
+        && isValidString(data.sector, 2, 80)
+        && isValidOptionalString(data, 'location', 100)
+        && isValidString(data.summary, 4, 600)
+        && isValidString(data.outcomeMetric, 2, 160)
+        && isValidOptionalString(data, 'imageUrl', 350000)
+        && (!( 'featured' in data ) || data.featured is bool)
+        && data.published is bool
+        && isValidOptionalString(data, 'completedYear', 10)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlogPost(data) {
+      return data.keys().hasAll(['title', 'slug', 'category', 'authorName', 'excerpt', 'content', 'published', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'slug', 'category', 'authorName', 'readTime', 'excerpt', 'content', 'coverImage', 'published', 'publishedAt', 'updatedAt'])
+        && isValidString(data.title, 2, 200)
+        && isValidString(data.slug, 2, 200)
+        && data.slug.matches('^[a-z0-9\\-]+$')
+        && isValidString(data.category, 2, 80)
+        && isValidString(data.authorName, 2, 100)
+        && isValidOptionalString(data, 'readTime', 30)
+        && isValidString(data.excerpt, 4, 500)
+        && isValidString(data.content, 10, 12000)
+        && isValidOptionalString(data, 'coverImage', 350000)
+        && data.published is bool
+        && (!( 'publishedAt' in data ) || data.publishedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestimonial(data) {
+      return data.keys().hasAll(['clientName', 'role', 'organization', 'quote', 'published', 'updatedAt'])
+        && data.keys().hasOnly(['clientName', 'role', 'organization', 'quote', 'published', 'updatedAt'])
+        && isValidString(data.clientName, 2, 120)
+        && isValidString(data.role, 2, 120)
+        && isValidString(data.organization, 2, 140)
+        && isValidString(data.quote, 10, 800)
+        && data.published is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCmsDoc(data, keyField) {
+      return data.keys().hasAll([keyField, 'payload', 'updatedAt'])
+        && data.keys().hasOnly([keyField, 'payload', 'updatedAt'])
+        && isValidString(data[keyField], 1, 64)
+        && data.payload is map
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContactInquiry(data) {
+      return data.keys().hasAll(['name', 'email', 'subject', 'message', 'status', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'phone', 'company', 'subject', 'message', 'status', 'createdAt'])
+        && isValidString(data.name, 2, 120)
+        && isValidString(data.email, 3, 160)
+        && isValidOptionalString(data, 'phone', 30)
+        && isValidOptionalString(data, 'company', 120)
+        && isValidString(data.subject, 2, 160)
+        && isValidString(data.message, 5, 2000)
+        && data.status in ['new', 'reviewed', 'resolved']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'action', 'module', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorEmail', 'action', 'module', 'targetId', 'details', 'createdAt'])
+        && data.actorUid == request.auth.uid
+        && isValidString(data.actorEmail, 3, 160)
+        && isValidString(data.action, 2, 160)
+        && isValidString(data.module, 2, 80)
+        && isValidOptionalString(data, 'targetId', 128)
+        && isValidOptionalString(data, 'details', 500)
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTION MATCH BLOCKS
+    // =========================================================================
+
+    // Users (PII Strictly Isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || hasAdminRole(['super_admin', 'admin', 'order_manager']));
+      allow list: if hasAdminRole(['super_admin', 'admin', 'order_manager']);
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isVerifiedOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'companyName', 'defaultDistrict', 'defaultAddress', 'updatedAt'])
+          || hasAdminRole(['super_admin', 'admin'])
+        );
+      allow delete: if isValidId(userId) && hasAdminRole(['super_admin', 'admin']);
+
+      match /addresses/{addressId} {
+        allow get: if isValidId(userId) && isValidId(addressId) && (isOwner(userId) || hasAdminRole(['super_admin', 'admin']));
+        allow list: if isValidId(userId) && (isOwner(userId) || hasAdminRole(['super_admin', 'admin']));
+        allow create: if isValidId(userId) && isValidId(addressId)
+          && isVerifiedOwner(userId)
+          && isValidUserAddress(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(addressId)
+          && isVerifiedOwner(userId)
+          && isValidUserAddress(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(addressId) && (isVerifiedOwner(userId) || hasAdminRole(['super_admin', 'admin']));
+      }
+    }
+
+    // Admin Users & Roles (Trusted Server-Controlled Lookup)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || hasAdminRole(['super_admin', 'admin']));
+      allow list: if hasAdminRole(['super_admin', 'admin']);
+      allow create: if isValidId(userId)
+        && isSuperAdmin()
+        && isValidAdminUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isSuperAdmin()
+        && isValidAdminUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // Categories
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().active == true || isAnyStaff());
+      allow list: if resource.data.active == true || isAnyStaff();
+      allow create: if isValidId(categoryId)
+        && hasAdminRole(['super_admin', 'admin', 'product_manager'])
+        && isValidCategory(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(categoryId)
+        && hasAdminRole(['super_admin', 'admin', 'product_manager'])
+        && isValidCategory(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(categoryId) && hasAdminRole(['super_admin', 'admin', 'product_manager']);
+    }
+
+    // Products
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (existing().status == 'active' || isAnyStaff());
+      allow list: if resource.data.status == 'active' || isAnyStaff();
+      allow create: if isValidId(productId)
+        && hasAdminRole(['super_admin', 'admin', 'product_manager'])
+        && isValidProduct(incoming())
+        && exists(/databases/$(database)/documents/categories/$(incoming().categoryId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Product Manager / Admin full edit
+          hasAdminRole(['super_admin', 'admin', 'product_manager'])
+          // Tier 2: Verified Customer checkout stock deduction ONLY (strictly decreases stock)
+          || (
+            isVerifiedUser()
+            && existing().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+            && incoming().stock >= 0
+            && incoming().stock < existing().stock
+          )
+        );
+      allow delete: if isValidId(productId) && hasAdminRole(['super_admin', 'admin', 'product_manager']);
+    }
+
+    // Orders (Strictly Owner or Order Staff)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        (isSignedIn() && existing().customerId == request.auth.uid)
+        || hasAdminRole(['super_admin', 'admin', 'order_manager'])
+      );
+      allow list: if (isSignedIn() && resource.data.customerId == request.auth.uid)
+        || hasAdminRole(['super_admin', 'admin', 'order_manager']);
+      allow create: if isValidId(orderId)
+        && isVerifiedUser()
+        && isValidOrder(incoming())
+        && incoming().customerId == request.auth.uid
+        && incoming().orderStatus == 'pending'
+        && (
+          (incoming().paymentMethod == 'cod' && incoming().paymentStatus == 'pending_cod')
+          || (incoming().paymentMethod in ['bkash', 'nagad'] && incoming().paymentStatus == 'pending_verification' && ('paymentReference' in incoming()) && incoming().paymentReference.size() >= 4)
+        )
+        && existsAfter(/databases/$(database)/documents/orderTracking/$(incoming().orderNumber))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId)
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Order Staff can manage statuses and payment verification
+          (
+            hasAdminRole(['super_admin', 'admin', 'order_manager'])
+            && (
+              (
+                incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'paymentStatus', 'updatedAt'])
+                && (!('orderStatus' in incoming().diff(existing()).affectedKeys()) || incoming().orderStatus in ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled'])
+                && (!('paymentStatus' in incoming().diff(existing()).affectedKeys()) || incoming().paymentStatus in ['pending_cod', 'pending_verification', 'verified', 'rejected'])
+              )
+              || (
+                isValidOrder(incoming())
+                && incoming().orderNumber == existing().orderNumber
+                && incoming().customerId == existing().customerId
+                && incoming().createdAt == existing().createdAt
+              )
+            )
+          )
+          // Tier 2: Owner can cancel ONLY while order is still pending
+          || (
+            isValidOrder(incoming())
+            && incoming().orderNumber == existing().orderNumber
+            && incoming().customerId == existing().customerId
+            && incoming().createdAt == existing().createdAt
+            && isVerifiedOwner(existing().customerId)
+            && existing().orderStatus == 'pending'
+            && incoming().orderStatus == 'cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(orderId) && hasAdminRole(['super_admin', 'admin']);
+    }
+
+    // Public Non-PII Order Tracking Lookup (Single-doc get only for public; admin list for cleanup)
+    match /orderTracking/{orderNumber} {
+      allow get: if isValidId(orderNumber);
+      allow list: if hasAdminRole(['super_admin', 'admin']);
+      allow create: if isValidId(orderNumber)
+        && isValidOrderTracking(incoming(), orderNumber)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          hasAdminRole(['super_admin', 'admin', 'order_manager'])
+          || (
+            isVerifiedUser()
+            && incoming().customerId == request.auth.uid
+            && incoming().orderStatus == 'pending'
+            && incoming().paymentStatus in ['pending_cod', 'pending_verification']
+          )
+        );
+      allow update: if isValidId(orderNumber)
+        && incoming().updatedAt == request.time
+        && (
+          (
+            hasAdminRole(['super_admin', 'admin', 'order_manager'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'paymentStatus', 'updatedAt'])
+            && (!('orderStatus' in incoming().diff(existing()).affectedKeys()) || incoming().orderStatus in ['pending', 'confirmed', 'processing', 'shipped', 'delivered', 'cancelled'])
+            && (!('paymentStatus' in incoming().diff(existing()).affectedKeys()) || incoming().paymentStatus in ['pending_cod', 'pending_verification', 'verified', 'rejected'])
+          )
+          || (
+            isValidOrderTracking(incoming(), orderNumber)
+            && incoming().orderNumber == existing().orderNumber
+            && incoming().customerId == existing().customerId
+            && incoming().createdAt == existing().createdAt
+            && (
+              hasAdminRole(['super_admin', 'admin', 'order_manager'])
+              || (
+                isVerifiedOwner(existing().customerId)
+                && existing().orderStatus == 'pending'
+                && incoming().orderStatus == 'cancelled'
+                && incoming().diff(existing()).affectedKeys().hasOnly(['orderStatus', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(orderNumber) && hasAdminRole(['super_admin', 'admin']);
+    }
+
+    // Payments (Owner read, Staff verify; customers cannot self-verify)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        (isSignedIn() && existing().customerId == request.auth.uid)
+        || hasAdminRole(['super_admin', 'admin', 'order_manager'])
+      );
+      allow list: if (isSignedIn() && resource.data.customerId == request.auth.uid)
+        || hasAdminRole(['super_admin', 'admin', 'order_manager']);
+      allow create: if isValidId(paymentId)
+        && isVerifiedUser()
+        && isValidPayment(incoming())
+        && incoming().customerId == request.auth.uid
+        && (
+          (incoming().method == 'cod' && incoming().status == 'pending_cod')
+          || (incoming().method in ['bkash', 'nagad'] && incoming().status == 'pending_verification')
+        )
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId)
+        && hasAdminRole(['super_admin', 'admin', 'order_manager'])
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedBy', 'verificationNote', 'updatedAt'])
+            && incoming().status in ['pending_cod', 'pending_verification', 'verified', 'rejected']
+            && isValidOptionalString(incoming(), 'verifiedBy', 128)
+            && isValidOptionalString(incoming(), 'verificationNote', 300)
+          )
+          || (
+            isValidPayment(incoming())
+            && incoming().orderId == existing().orderId
+            && incoming().customerId == existing().customerId
+            && incoming().createdAt == existing().createdAt
+          )
+        );
+      allow delete: if isValidId(paymentId) && hasAdminRole(['super_admin', 'admin']);
+    }
+
+    // Inventory Ledger
+    match /inventory/{logId} {
+      allow get: if isValidId(logId) && hasAdminRole(['super_admin', 'admin', 'product_manager', 'order_manager']);
+      allow list: if hasAdminRole(['super_admin', 'admin', 'product_manager', 'order_manager']);
+      allow create: if isValidId(logId)
+        && isVerifiedUser()
+        && isValidInventoryMovement(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && (
+          (incoming().reason == 'order_deduction' && incoming().delta < 0)
+          || hasAdminRole(['super_admin', 'admin', 'product_manager', 'order_manager'])
+        );
+      allow update: if false;
+      allow delete: if isValidId(logId) && hasAdminRole(['super_admin', 'admin', 'product_manager']);
+    }
+
+    // Services & IT Solutions
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId) && (existing().published == true || isAnyStaff());
+      allow list: if resource.data.published == true || isAnyStaff();
+      allow create, update: if isValidId(serviceId)
+        && hasAdminRole(['super_admin', 'admin', 'content_manager'])
+        && isValidServiceItem(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(serviceId) && hasAdminRole(['super_admin', 'admin', 'content_manager']);
+    }
+
+    // Projects / Portfolio
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && (existing().published == true || isAnyStaff());
+      allow list: if resource.data.published == true || isAnyStaff();
+      allow create, update: if isValidId(projectId)
+        && hasAdminRole(['super_admin', 'admin', 'content_manager'])
+        && isValidProjectItem(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(projectId) && hasAdminRole(['super_admin', 'admin', 'content_manager']);
+    }
+
+    // Blogs
+    match /blogs/{blogId} {
+      allow get: if isValidId(blogId) && (existing().published == true || isAnyStaff());
+      allow list: if resource.data.published == true || isAnyStaff();
+      allow create, update: if isValidId(blogId)
+        && hasAdminRole(['super_admin', 'admin', 'content_manager'])
+        && isValidBlogPost(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(blogId) && hasAdminRole(['super_admin', 'admin', 'content_manager']);
+    }
+
+    // Testimonials
+    match /testimonials/{testimonialId} {
+      allow get: if isValidId(testimonialId) && (existing().published == true || isAnyStaff());
+      allow list: if resource.data.published == true || isAnyStaff();
+      allow create, update: if isValidId(testimonialId)
+        && hasAdminRole(['super_admin', 'admin', 'content_manager'])
+        && isValidTestimonial(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(testimonialId) && hasAdminRole(['super_admin', 'admin', 'content_manager']);
+    }
+
+    // Website Settings (General, Navigation, SEO, Delivery, Payment, Policies)
+    match /websiteSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow create, update: if isValidId(settingId)
+        && (
+          hasAdminRole(['super_admin', 'admin', 'content_manager'])
+          || (settingId == 'systemState' && hasAdminRole(['product_manager']))
+        )
+        && isValidCmsDoc(incoming(), 'key')
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isSuperAdmin();
+    }
+
+    // Homepage Content (Hero, Trust, Why Choose Us, Founder, Director, Team, FAQ)
+    match /homepageContent/{sectionId} {
+      allow get: if isValidId(sectionId);
+      allow list: if true;
+      allow create, update: if isValidId(sectionId)
+        && hasAdminRole(['super_admin', 'admin', 'content_manager'])
+        && isValidCmsDoc(incoming(), 'sectionKey')
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(sectionId) && isSuperAdmin();
+    }
+
+    // Company Information (About Us, Mission, Vision, Contact Info)
+    match /companyInformation/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if true;
+      allow create, update: if isValidId(docId)
+        && hasAdminRole(['super_admin', 'admin', 'content_manager'])
+        && isValidCmsDoc(incoming(), 'sectionKey')
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isSuperAdmin();
+    }
+
+    // Contact Inquiries (Public lead submission, Staff read/update)
+    match /contactInquiries/{inquiryId} {
+      allow get: if isValidId(inquiryId) && isAnyStaff();
+      allow list: if isAnyStaff();
+      allow create: if isValidId(inquiryId)
+        && isValidContactInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(inquiryId)
+        && isAnyStaff()
+        && isValidContactInquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(inquiryId) && hasAdminRole(['super_admin', 'admin']);
+    }
+
+    // Admin Activity Logs (Append-only for Staff, Immutable)
+    match /adminActivityLogs/{logId} {
+      allow get: if isValidId(logId) && hasAdminRole(['super_admin', 'admin']);
+      allow list: if hasAdminRole(['super_admin', 'admin']);
+      allow create: if isValidId(logId)
+        && isAnyStaff()
+        && isValidActivityLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
